@@ -1086,6 +1086,10 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			if len(excludedAuthIDs) > 0 {
 				cliCtx = handlers.WithExcludedAuthIDs(cliCtx, excludedAuthIDs)
 			}
+			// WebSocket frames and close decisions depend on the historical
+			// status-only conversion, so the shared stream pipeline must not apply
+			// the HTTP ErrorKind fallback here.
+			cliCtx = handlers.WithLegacyErrorStatuses(cliCtx)
 			var dataChan <-chan []byte
 			var errChan <-chan *interfaces.ErrorMessage
 			if h != nil && h.HasSchedulerContinuity() {

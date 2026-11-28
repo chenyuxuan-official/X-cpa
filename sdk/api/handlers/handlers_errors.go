@@ -19,6 +19,28 @@ func statusFromError(err error) int {
 	return clienterror.HTTPStatusFromError(err)
 }
 
+// errorStatusTransportKey marks the transport that owns an execution error
+// message. The shared stream pipeline feeds both HTTP SSE writers and the
+// Responses WebSocket forwarder, so the transport must travel with the request
+// instead of being inferred from which helper the caller invokes.
+type errorStatusTransportKey struct{}
+
+// WithLegacyErrorStatuses marks a context whose error messages must keep the
+// historical status-only conversion (no ErrorKind fallback). WebSocket entry
+// points use it because their frames and close decisions depend on those
+// statuses.
+func WithLegacyErrorStatuses(ctx context.Context) context.Context {
+	return context.WithValue(ctx, errorStatusTransportKey{}, true)
+}
+
+func hasLegacyErrorStatuses(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	legacy, _ := ctx.Value(errorStatusTransportKey{}).(bool)
+	return legacy
+}
+
 // kindFallbackStatus maps a resolved ErrorKind to an HTTP status for errors that
 // carry no explicit StatusCode. It never overrides an existing status: callers
 // only consult it when clienterror.HTTPStatusFromError returned zero.
@@ -33,6 +55,10 @@ func kindFallbackStatus(err error) int {
 		cliproxyexecutor.ErrorKindTransientRateLimit,
 		cliproxyexecutor.ErrorKindModelQuota:
 		return http.StatusTooManyRequests
+	case cliproxyexecutor.ErrorKindRequestScoped:
+		return http.StatusBadRequest
+	case cliproxyexecutor.ErrorKindConnectionLifecycle:
+		return clienterror.StatusClientClosedRequest
 	case cliproxyexecutor.ErrorKindStreamTruncated:
 		return http.StatusBadGateway
 	case cliproxyexecutor.ErrorKindTransientTransport:

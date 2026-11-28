@@ -375,8 +375,25 @@ func (h *BaseAPIHandler) applyRequestInterceptorsAfterPluginExecutorRoute(ctx co
 	return req, opts, nil
 }
 
+// ExecutionErrorMessage keeps the historical status-only conversion. Public SDK
+// callers and WebSocket transport code rely on it, so it never applies the
+// ErrorKind status fallback.
 func ExecutionErrorMessage(err error) *interfaces.ErrorMessage {
-	return executionErrorMessage(err)
+	return executionErrorMessageWithKindFallback(err, false)
+}
+
+// executionErrorMessage is the HTTP execution converter: it applies the shared
+// ErrorKind fallback when the error carries no explicit status.
+func executionErrorMessage(err error) *interfaces.ErrorMessage {
+	return executionErrorMessageWithKindFallback(err, true)
+}
+
+// executionErrorMessageForTransport converts an error produced by the shared
+// stream pipeline, whose messages reach both HTTP SSE writers and the Responses
+// WebSocket forwarder. Contexts marked with WithLegacyErrorStatuses keep the
+// status-only conversion so WebSocket events and close decisions stay stable.
+func executionErrorMessageForTransport(ctx context.Context, err error) *interfaces.ErrorMessage {
+	return executionErrorMessageWithKindFallback(err, !hasLegacyErrorStatuses(ctx))
 }
 
 func stripOverlappingHeaders(addon, primary http.Header) http.Header {
@@ -400,7 +417,7 @@ func stripOverlappingHeaders(addon, primary http.Header) http.Header {
 	return addon
 }
 
-func executionErrorMessage(err error) *interfaces.ErrorMessage {
+func executionErrorMessageWithKindFallback(err error, useKindFallback bool) *interfaces.ErrorMessage {
 	var addon http.Header
 	var he interface{ Headers() http.Header }
 	if errors.As(err, &he) && he != nil {
@@ -451,7 +468,7 @@ func executionErrorMessage(err error) *interfaces.ErrorMessage {
 	}
 	// Only errors without any explicit status fall back to the shared kind
 	// classification; a trusted direct response above keeps its status.
-	if code == 0 {
+	if code == 0 && useKindFallback {
 		if fallback := kindFallbackStatus(err); fallback > 0 {
 			status = fallback
 		}

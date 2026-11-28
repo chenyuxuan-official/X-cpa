@@ -58,10 +58,8 @@ func TestKindFallbackStatusMapping(t *testing.T) {
 		{cliproxyexecutor.ErrorKindModelNotFound, http.StatusNotFound},
 		{cliproxyexecutor.ErrorKindNotImplemented, http.StatusNotImplemented},
 		{cliproxyexecutor.ErrorKindTransientUpstream, http.StatusBadGateway},
-		// Historical defaults preserved: these kinds never produced a 4xx and
-		// mapping them would change websocket transport behavior.
-		{cliproxyexecutor.ErrorKindRequestScoped, http.StatusInternalServerError},
-		{cliproxyexecutor.ErrorKindConnectionLifecycle, http.StatusInternalServerError},
+		{cliproxyexecutor.ErrorKindRequestScoped, http.StatusBadRequest},
+		{cliproxyexecutor.ErrorKindConnectionLifecycle, 499},
 		{cliproxyexecutor.ErrorKindUnknown, http.StatusInternalServerError},
 	}
 	for _, tc := range cases {
@@ -69,6 +67,37 @@ func TestKindFallbackStatusMapping(t *testing.T) {
 			err := kindFallbackError{kind: tc.kind}
 			if got := executionErrorMessage(err).StatusCode; got != tc.want {
 				t.Fatalf("executionErrorMessage status = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestExecutionErrorMessageForTransportKeepsWebSocketStatuses locks the transport
+// boundary: the shared stream pipeline must keep historical statuses for
+// WebSocket contexts while HTTP contexts gain the kind fallback.
+func TestExecutionErrorMessageForTransportKeepsWebSocketStatuses(t *testing.T) {
+	cases := []struct {
+		name string
+		kind cliproxyexecutor.ErrorKind
+		http int
+		wsc  int
+	}{
+		{"request scoped", cliproxyexecutor.ErrorKindRequestScoped, http.StatusBadRequest, http.StatusInternalServerError},
+		{"connection lifecycle", cliproxyexecutor.ErrorKindConnectionLifecycle, 499, http.StatusInternalServerError},
+		{"credential quota", cliproxyexecutor.ErrorKindCredentialQuota, http.StatusTooManyRequests, http.StatusInternalServerError},
+		{"transient upstream", cliproxyexecutor.ErrorKindTransientUpstream, http.StatusBadGateway, http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := kindFallbackError{kind: tc.kind}
+			if got := executionErrorMessageForTransport(context.Background(), err).StatusCode; got != tc.http {
+				t.Fatalf("HTTP transport status = %d, want %d", got, tc.http)
+			}
+			if got := executionErrorMessageForTransport(WithLegacyErrorStatuses(context.Background()), err).StatusCode; got != tc.wsc {
+				t.Fatalf("legacy transport status = %d, want %d", got, tc.wsc)
+			}
+			if got := ExecutionErrorMessage(err).StatusCode; got != tc.wsc {
+				t.Fatalf("exported converter status = %d, want %d", got, tc.wsc)
 			}
 		})
 	}
