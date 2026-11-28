@@ -3205,8 +3205,7 @@ func isRequestScopedError(err error) bool {
 	if isRequestTerminatedError(err) {
 		return true
 	}
-	requestErr, ok := errors.AsType[cliproxyexecutor.RequestScopedError](err)
-	return ok && requestErr != nil && requestErr.IsRequestScoped()
+	return cliproxyexecutor.ResolveErrorKind(err) == cliproxyexecutor.ErrorKindRequestScoped
 }
 
 // isStreamTruncatedError reports locally synthesized failures for accepted
@@ -3216,15 +3215,7 @@ func isStreamTruncatedError(err error) bool {
 	if err == nil || isCredentialScopedError(err) {
 		return false
 	}
-	truncatedErr, ok := errors.AsType[cliproxyexecutor.StreamTruncatedError](err)
-	if ok && truncatedErr != nil && truncatedErr.IsStreamTruncated() {
-		return true
-	}
-	var authErr *Error
-	if errors.As(err, &authErr) && authErr != nil && authErr.Code == streamTruncatedErrorCode {
-		return true
-	}
-	return false
+	return cliproxyexecutor.ResolveErrorKind(err) == cliproxyexecutor.ErrorKindStreamTruncated
 }
 
 func isStreamTruncatedResultError(err *Error) bool {
@@ -3807,23 +3798,10 @@ func retryAfterFromError(err error) *time.Duration {
 // shared executor contract, so only executors that explicitly vouch for the
 // failure opt out of quota cooldown handling.
 func isTransientRateLimitError(err error) bool {
-	if err == nil {
+	if err == nil || isCredentialScopedError(err) {
 		return false
 	}
-	// A credential-scoped failure always stays on the quota path; a transient
-	// classification must never downgrade whole-credential exhaustion.
-	if isCredentialScopedError(err) {
-		return false
-	}
-	transientErr, ok := errors.AsType[cliproxyexecutor.TransientRateLimitError](err)
-	if ok && transientErr != nil && transientErr.IsTransientRateLimit() {
-		return true
-	}
-	var authErr *Error
-	if errors.As(err, &authErr) && authErr != nil && authErr.Code == transientRateLimitErrorCode {
-		return true
-	}
-	return false
+	return cliproxyexecutor.ResolveErrorKind(err) == cliproxyexecutor.ErrorKindTransientRateLimit
 }
 
 func isTransientRateLimitResultError(err *Error) bool {
@@ -3834,14 +3812,29 @@ func isCredentialScopedError(err error) bool {
 	if err == nil {
 		return false
 	}
-	type credentialScopedProvider interface {
-		IsCredentialScoped() bool
+	// Terminal TOS suspensions currently resolve to credential scope in the
+	// shared resolver because no dedicated kind exists yet. TOS is a terminal
+	// credential state, not quota exhaustion, so keep the pre-resolver
+	// predicate (explicit credential scope only) for these errors.
+	if isTerminalTOSError(err) {
+		var marker interface{ IsCredentialScoped() bool }
+		return errors.As(err, &marker) && marker != nil && marker.IsCredentialScoped()
 	}
-	var csp credentialScopedProvider
-	if errors.As(err, &csp) && csp != nil && csp.IsCredentialScoped() {
+	return cliproxyexecutor.ResolveErrorKind(err) == cliproxyexecutor.ErrorKindCredentialQuota
+}
+
+// isTerminalTOSError reports a terminal terms-of-service suspension without
+// going through resultErrorFromError, so it stays safe to call from helpers
+// that resultErrorFromError itself depends on.
+func isTerminalTOSError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var marker interface{ IsTerminalTOSViolation() bool }
+	if errors.As(err, &marker) && marker != nil && marker.IsTerminalTOSViolation() {
 		return true
 	}
-	return strings.EqualFold(errorCodeFromError(err), credentialQuotaErrorCode)
+	return strings.EqualFold(strings.TrimSpace(errorCodeFromError(err)), "tos_violation")
 }
 
 func statusCodeFromResult(err *Error) int {

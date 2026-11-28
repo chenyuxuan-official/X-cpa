@@ -1346,6 +1346,34 @@ func (e statusErr) ErrorCode() string {
 	return ""
 }
 
+// ErrorKind exposes the failure classification so the SDK resolver, the
+// conductor and the handlers agree on one kind instead of re-deriving it from
+// flags and status codes independently. The order mirrors the cooldown
+// pipeline: a terminal TOS suspension or a credential-wide refusal outranks a
+// transient per-model limit, and a pre-HTTP transport failure outranks the
+// status-code default (a zero-output 502 stays transient_transport).
+func (e statusErr) ErrorKind() cliproxyexecutor.ErrorKind {
+	switch {
+	case e.tosViolation:
+		// Terminal TOS suspensions have no dedicated kind yet, so they report
+		// credential scope; the conductor still handles the terminal
+		// suspension before any cooldown decision.
+		return cliproxyexecutor.ErrorKindCredentialQuota
+	case e.credentialScoped:
+		return cliproxyexecutor.ErrorKindCredentialQuota
+	case e.streamTruncated:
+		return cliproxyexecutor.ErrorKindStreamTruncated
+	case e.transientRateLimit:
+		return cliproxyexecutor.ErrorKindTransientRateLimit
+	case e.transientTransport:
+		return cliproxyexecutor.ErrorKindTransientTransport
+	case e.requestScoped:
+		return cliproxyexecutor.ErrorKindRequestScoped
+	default:
+		return cliproxyexecutor.ErrorKindUnknown
+	}
+}
+
 // newGeminiZeroOutputStatusErr builds a 502 error tagged with
 // ErrorCodeTransientTransport so Gemini-family zero-output failures allow
 // per-request rotation and failover without cooling healthy credentials.

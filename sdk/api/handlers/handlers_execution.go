@@ -421,7 +421,8 @@ func executionErrorMessage(err error) *interfaces.ErrorMessage {
 		}
 	}
 	status := http.StatusInternalServerError
-	if code := clienterror.HTTPStatusFromError(err); code > 0 {
+	code := clienterror.HTTPStatusFromError(err)
+	if code > 0 {
 		status = code
 	}
 	type directResponseError interface {
@@ -446,6 +447,13 @@ func executionErrorMessage(err error) *interfaces.ErrorMessage {
 			Body:           body,
 			Headers:        headers,
 			Addon:          stripOverlappingHeaders(addon, headers),
+		}
+	}
+	// Only errors without any explicit status fall back to the shared kind
+	// classification; a trusted direct response above keeps its status.
+	if code == 0 {
+		if fallback := kindFallbackStatus(err); fallback > 0 {
+			status = fallback
 		}
 	}
 	return &interfaces.ErrorMessage{StatusCode: status, Error: err, Addon: addon}

@@ -11,11 +11,41 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	"golang.org/x/net/context"
 )
 
 func statusFromError(err error) int {
 	return clienterror.HTTPStatusFromError(err)
+}
+
+// kindFallbackStatus maps a resolved ErrorKind to an HTTP status for errors that
+// carry no explicit StatusCode. It never overrides an existing status: callers
+// only consult it when clienterror.HTTPStatusFromError returned zero.
+//
+// request_scoped and connection_lifecycle are intentionally absent: their
+// historical default is 500 and several websocket paths build error frames and
+// close decisions from that status, so mapping them here would change existing
+// transport behavior.
+func kindFallbackStatus(err error) int {
+	switch cliproxyexecutor.ResolveErrorKind(err) {
+	case cliproxyexecutor.ErrorKindCredentialQuota,
+		cliproxyexecutor.ErrorKindTransientRateLimit,
+		cliproxyexecutor.ErrorKindModelQuota:
+		return http.StatusTooManyRequests
+	case cliproxyexecutor.ErrorKindStreamTruncated:
+		return http.StatusBadGateway
+	case cliproxyexecutor.ErrorKindTransientTransport:
+		return http.StatusBadGateway
+	case cliproxyexecutor.ErrorKindModelNotFound:
+		return http.StatusNotFound
+	case cliproxyexecutor.ErrorKindNotImplemented:
+		return http.StatusNotImplemented
+	case cliproxyexecutor.ErrorKindTransientUpstream:
+		return http.StatusBadGateway
+	default:
+		return 0
+	}
 }
 
 func isAuthSelectionUnavailable(err error) bool {
